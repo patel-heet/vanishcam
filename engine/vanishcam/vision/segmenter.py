@@ -1,7 +1,8 @@
 """MediaPipe Tasks Image Segmenter integration."""
 
-from pathlib import Path
 import logging
+import math
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -25,6 +26,7 @@ class SegmentationService:
 
     def __init__(self, model_path: str | Path | None = None) -> None:
         self.model_path = Path(model_path or self.DEFAULT_MODEL_PATH).expanduser()
+        self._last_timestamp_ms: int | None = None
         if not self.model_path.is_file():
             raise FileNotFoundError(
                 f"MediaPipe model not found: {self.model_path}. See engine/README.md "
@@ -38,7 +40,7 @@ class SegmentationService:
                 base_options=mp.tasks.BaseOptions(
                     model_asset_path=str(self.model_path)
                 ),
-                running_mode=mp.tasks.vision.RunningMode.IMAGE,
+                running_mode=mp.tasks.vision.RunningMode.VIDEO,
                 output_category_mask=True,
                 output_confidence_masks=True,
             )
@@ -50,7 +52,11 @@ class SegmentationService:
                 f"{self.model_path}: {error}"
             ) from error
 
-    def segment(self, bgr_image: NDArray[np.uint8]) -> NDArray[np.float32]:
+    def segment(
+        self,
+        bgr_image: NDArray[np.uint8],
+        timestamp_seconds: float,
+    ) -> NDArray[np.float32]:
         """Return the model's person confidence mask aligned to the input frame."""
         if (
             not isinstance(bgr_image, np.ndarray)
@@ -61,12 +67,13 @@ class SegmentationService:
             raise ValueError("Segmenter input must be a uint8 BGR image")
 
         try:
+            timestamp_ms = self._next_timestamp_ms(timestamp_seconds)
             rgb_image = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB)
             mp_image = self._mp.Image(
                 image_format=self._mp.ImageFormat.SRGB,
                 data=np.ascontiguousarray(rgb_image),
             )
-            result = self._segmenter.segment(mp_image)
+            result = self._segmenter.segment_for_video(mp_image, timestamp_ms)
             masks = result.confidence_masks
             if masks:
                 # The documented selfie model emits one person-confidence mask.
@@ -104,6 +111,23 @@ class SegmentationService:
         except Exception as error:
             raise SegmentationError(f"MediaPipe segmentation failed: {error}") from error
 
+    def _next_timestamp_ms(self, timestamp_seconds: float) -> int:
+        """Convert capture time to strictly increasing MediaPipe milliseconds."""
+        if not math.isfinite(timestamp_seconds) or timestamp_seconds < 0:
+            raise ValueError("Frame timestamp must be a finite, non-negative value")
+
+        timestamp_ms = int(timestamp_seconds * 1000)
+        if self._last_timestamp_ms is not None:
+            if timestamp_ms <= self._last_timestamp_ms:
+                LOGGER.debug(
+                    "Advancing non-increasing video timestamp %d after %d",
+                    timestamp_ms,
+                    self._last_timestamp_ms,
+                )
+                timestamp_ms = self._last_timestamp_ms + 1
+        self._last_timestamp_ms = timestamp_ms
+        return timestamp_ms
+
     @staticmethod
     def normalize_probability_mask(
         mask: NDArray[np.generic],
@@ -137,13 +161,13 @@ class SegmentationService:
             raise SegmentationError(f"Unsupported segmentation dtype: {mask.dtype}")
 
         if normalized.shape != (height, width):
-            normalized = cv2.resize(
-                normalized,
-                (width, height),
-                interpolation=cv2.INTER_LINEAR,
+            raise SegmentationError(
+                f"Mask dimensions {normalized.shape[1]}x{normalized.shape[0]} "
+                f"do not match input frame {width}x{height}; refusing to distort "
+                "the mask."
             )
         if not np.isfinite(normalized).all():
-            raise SegmentationError("Resized segmentation mask contains non-finite values")
+            raise SegmentationError("Segmentation mask contains non-finite values")
         return np.clip(normalized, 0.0, 1.0).astype(np.float32, copy=False)
 
     def close(self) -> None:

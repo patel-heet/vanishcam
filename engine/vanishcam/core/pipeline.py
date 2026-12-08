@@ -22,6 +22,7 @@ class ProcessedFrame:
 
     original: VideoFrame
     output: NDArray[np.uint8]
+    raw_mask: NDArray[np.float32] | None
     mask: NDArray[np.float32] | None
     segmentation_time_ms: float
     processing_time_ms: float
@@ -48,13 +49,14 @@ class ProcessingPipeline:
         start = time.perf_counter()
         segmentation_start = start
         segmentation_time_ms = 0.0
+        raw_mask: NDArray[np.float32] | None = None
         mask: NDArray[np.float32] | None = None
         error_message: str | None = None
 
         try:
-            mask = self.segmenter.segment(frame.image)
+            raw_mask = self.segmenter.segment(frame.image, frame.timestamp)
             segmentation_time_ms = (time.perf_counter() - segmentation_start) * 1000
-            mask = self.mask_refiner.refine(mask)
+            mask = self.mask_refiner.refine(raw_mask)
             output = (
                 self.effect.apply(frame.image, mask)
                 if self.effect.enabled
@@ -75,6 +77,7 @@ class ProcessingPipeline:
         return ProcessedFrame(
             original=frame,
             output=output,
+            raw_mask=raw_mask,
             mask=mask,
             segmentation_time_ms=segmentation_time_ms,
             processing_time_ms=processing_time_ms,

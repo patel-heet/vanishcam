@@ -38,21 +38,30 @@ def test_background_rejects_incompatible_frame_dimensions() -> None:
         background.validate_dimensions(np.zeros((5, 6, 3), dtype=np.uint8))
 
 
-def test_mask_normalization_handles_probability_uint8_and_alignment() -> None:
+def test_mask_normalization_preserves_probability_mask_alignment() -> None:
     raw_mask = np.array([[0, 128], [255, 64]], dtype=np.uint8)
 
     result = SegmentationService.normalize_probability_mask(
         raw_mask,
-        width=4,
+        width=2,
         height=2,
     )
 
-    assert result.shape == (2, 4)
+    assert result.shape == (2, 2)
     assert result.dtype == np.float32
     assert result.min() >= 0.0
     assert result.max() <= 1.0
     assert result[0, 0] == 0.0
     assert result[1, 0] == 1.0
+
+
+def test_mask_normalization_rejects_mismatched_dimensions() -> None:
+    with pytest.raises(SegmentationError, match="refusing to distort"):
+        SegmentationService.normalize_probability_mask(
+            np.ones((3, 4), dtype=np.float32),
+            width=8,
+            height=6,
+        )
 
 
 def test_mask_normalization_preserves_integer_binary_masks() -> None:
@@ -93,6 +102,20 @@ def test_mask_refinement_returns_soft_normalized_mask() -> None:
     assert result.max() <= 1.0
     assert result[12, 12] == pytest.approx(1.0)
     assert 0.0 < result[5, 12] < 1.0
+
+
+def test_mask_refiner_threshold_can_be_adjusted_within_valid_range() -> None:
+    refiner = MaskRefiner()
+
+    assert refiner.adjust_threshold(0.1) == pytest.approx(0.22)
+    assert refiner.adjust_threshold(-0.5) == 0.0
+    assert refiner.adjust_threshold(2.0) == pytest.approx(0.84)
+    assert refiner.low_threshold < refiner.high_threshold
+
+
+def test_mask_refiner_rejects_non_finite_threshold_adjustment() -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        MaskRefiner().adjust_threshold(float("nan"))
 
 
 @pytest.mark.parametrize(

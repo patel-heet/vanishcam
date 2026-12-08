@@ -1,5 +1,7 @@
 """Confidence-mask thresholding and light edge feathering."""
 
+import math
+
 import cv2
 import numpy as np
 from numpy.typing import NDArray
@@ -26,6 +28,16 @@ class MaskRefiner:
         self.high_threshold = high_threshold
         self.blur_kernel_size = blur_kernel_size
         self.morphology_kernel_size = morphology_kernel_size
+
+    def adjust_threshold(self, delta: float) -> float:
+        """Adjust the low confidence threshold without crossing the high threshold."""
+        if not math.isfinite(delta):
+            raise ValueError("Threshold adjustment must be finite")
+        self.low_threshold = min(
+            max(self.low_threshold + delta, 0.0),
+            self.high_threshold - 0.01,
+        )
+        return self.low_threshold
 
     def refine(self, mask: NDArray[np.generic]) -> NDArray[np.float32]:
         """Return a finite, two-dimensional soft mask in the range [0, 1]."""

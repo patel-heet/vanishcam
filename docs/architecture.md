@@ -1,4 +1,4 @@
-# Day 1 architecture
+# VanishCam engine architecture
 
 ## Frame flow
 
@@ -6,22 +6,32 @@
    single latest-frame slot. Consumers never wait behind an unbounded queue.
 2. `VideoFrame` records the BGR image, monotonic capture timestamp, dimensions,
    and increasing frame identifier.
-3. `SegmentationService` converts BGR to RGB and passes the image to MediaPipe
-   Tasks' Image Segmenter. The local selfie model returns a person-confidence
-   mask, which is validated, normalized to `[0, 1]`, and aligned to the input.
+3. `SegmentationService` converts BGR to RGB and passes the complete frame and
+   capture timestamp to MediaPipe Tasks' Image Segmenter in `VIDEO` mode. It
+   enforces strictly increasing millisecond timestamps, including when capture
+   frames are skipped. The local selfie model returns a person-confidence mask,
+   which is validated, normalized to `[0, 1]`, and required to align exactly
+   with the input dimensions.
 4. `MaskRefiner` remaps confidence values to a soft alpha and lightly feathers
-   edges.
+   edges. Its lower confidence threshold can be adjusted for inspection.
 5. `BackgroundService` retains an immutable copy of the explicitly captured
    empty-room image. It is not updated during processing.
 6. When enabled, `DisappearEffect` computes
    `(1 - person_alpha) * current_frame + person_alpha * background`, replacing
    pixels classified as the person with pixels from the clean background.
-7. OpenCV displays the original and processed frames, optional mask, controls,
-   and measured capture/processing/output metrics.
+7. OpenCV displays the original and processed frames, optional raw and refined
+   mask windows, optional refined-mask overlay, controls, and measured
+   capture/processing/output metrics.
 
-The synchronous segmenter is called only on the latest camera frame available
-to the UI loop. If processing falls behind, intervening frames are skipped
-rather than queued.
+The synchronous video segmenter is called only on the latest camera frame
+available to the UI loop. If processing falls behind, intervening frames are
+skipped rather than queued; the next frame retains its original monotonic
+capture timestamp.
+
+The application does not crop, letterbox, or resize the camera input. MediaPipe
+returns masks pixel-aligned to the input image. If a returned mask has different
+dimensions, the engine rejects it rather than stretching it and changing its
+aspect ratio.
 
 ## Module responsibilities
 

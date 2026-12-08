@@ -65,14 +65,24 @@ use by another application.
   person is replaced by the captured clean background. Enabling without a
   captured background is rejected with a visible warning.
 - `R`: capture a replacement background.
-- `M`: show or hide the segmentation mask preview.
+- `M`: show or hide separate raw-confidence and refined-mask windows.
+- `O`: show or hide the refined-mask overlay on the original camera image.
+- `[` / `]`: lower / raise the confidence threshold by `0.02`. The active
+  lower threshold is displayed in the preview; the upper threshold stays fixed.
 - `Q`: quit and release the camera and MediaPipe resources.
 
 Leave the camera view before pressing `B` or `R`. The app does not detect
 whether a person is present when a background is captured.
 
 The preview displays capture FPS, segmentation time, total processing time,
-and output FPS. These values are measured on the running machine.
+output FPS, and the active confidence threshold. Inference uses MediaPipe
+`VIDEO` mode and the camera frame's monotonic capture timestamp. The latest-frame
+capture strategy can skip frames when inference falls behind; timestamps retain
+the capture-time gaps.
+
+The raw confidence mask is the model output. The refined mask applies the
+displayed lower threshold, fixed upper threshold, and edge feathering. Toggling
+the overlay does not change either mask.
 
 ## Tests
 
@@ -88,7 +98,7 @@ The tests use synthetic arrays and do not require a webcam or model download.
 
 - Environment: macOS `arm64`, Python `3.14.2`, MediaPipe `1.3.0`, OpenCV
   `4.13.0`, NumPy `2.4.6`.
-- Automated tests: `18 passed`.
+- Automated tests: `30 passed`.
 - The OpenCV preview opened the built-in camera at `1280x720`; background
   capture, effect toggle, and recapture inputs were exercised. A follow-up
   preview was stopped with Ctrl+C and exited cleanly.
@@ -97,6 +107,8 @@ The tests use synthetic arrays and do not require a webcam or model download.
   processing median `9.0 ms` / p95 `11.3 ms` over 108 processed frames.
 
 These are local measurements, not guaranteed performance on other machines.
-The live run confirmed camera, model, and control-loop operation; the visual
-The alpha-compositing behavior is verified with synthetic arrays; mask quality
-can vary with lighting, clothing, and camera framing.
+For the controlled Day 2 mode comparison, see
+[day2-video-experiment.md](../docs/day2-video-experiment.md). Corner,
+fast-movement, and low-light testing require deliberate subject positioning and
+lighting changes; those quality claims have not been verified by the automated
+tests.

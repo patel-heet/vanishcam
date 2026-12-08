@@ -20,7 +20,9 @@ from vanishcam.vision.segmenter import SegmentationError, SegmentationService
 LOGGER = logging.getLogger(__name__)
 ORIGINAL_WINDOW = "VanishCam - Camera"
 OUTPUT_WINDOW = "VanishCam - Disappearance"
-MASK_WINDOW = "VanishCam - Segmentation Mask"
+RAW_MASK_WINDOW = "VanishCam - Raw Confidence"
+REFINED_MASK_WINDOW = "VanishCam - Refined Mask"
+OVERLAY_WINDOW = "VanishCam - Mask Overlay"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -74,6 +76,7 @@ def _get_status_lines(
     result: ProcessedFrame,
     camera: CameraService,
     background: BackgroundService,
+    mask_refiner: MaskRefiner,
     message: str,
 ) -> list[str]:
     active_text = "ON" if pipeline.effect.enabled else "OFF"
@@ -83,11 +86,48 @@ def _get_status_lines(
         f"Background: {background_text} | Effect: {active_text}",
         f"Segmentation: {result.segmentation_time_ms:.1f} ms",
         f"Processing: {result.processing_time_ms:.1f} ms | Output {result.output_fps:.1f} FPS",
-        message or "B capture | E toggle | R recapture | M mask | Q quit",
+        f"Confidence threshold: {mask_refiner.low_threshold:.2f} "
+        f"(upper {mask_refiner.high_threshold:.2f})",
+        message
+        or "B bg | E effect | R recapture | M masks | O overlay | [/] threshold | Q quit",
     ]
     if result.error:
         lines.append(f"Frame fallback: {result.error[:56]}")
     return lines
+
+
+def _mask_preview(
+    mask: np.ndarray | None,
+    shape: tuple[int, int],
+    label: str,
+) -> np.ndarray:
+    """Create a labeled grayscale visualization without modifying the mask."""
+    if mask is None:
+        preview = np.zeros(shape, dtype=np.uint8)
+    else:
+        preview = np.rint(np.clip(mask, 0.0, 1.0) * 255).astype(np.uint8)
+    cv2.putText(
+        preview,
+        label,
+        (12, 28),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.7,
+        255,
+        2,
+        cv2.LINE_AA,
+    )
+    return preview
+
+
+def _mask_overlay(image: np.ndarray, mask: np.ndarray | None) -> np.ndarray:
+    """Blend the refined person mask in green over a copy of the input image."""
+    if mask is None:
+        return image.copy()
+    alpha = np.clip(mask, 0.0, 1.0)[:, :, np.newaxis] * 0.45
+    green = np.zeros_like(image, dtype=np.float32)
+    green[:, :, 1] = 255.0
+    overlay = image.astype(np.float32) * (1.0 - alpha) + green * alpha
+    return np.rint(np.clip(overlay, 0.0, 255.0)).astype(np.uint8)
 
 
 def _window_is_open(name: str) -> bool:
@@ -131,7 +171,8 @@ def run(args: argparse.Namespace) -> int:
 
     try:
         segmenter = SegmentationService(args.model)
-        pipeline = ProcessingPipeline(segmenter, MaskRefiner(), effect)
+        mask_refiner = MaskRefiner()
+        pipeline = ProcessingPipeline(segmenter, mask_refiner, effect)
         camera.start()
 
         cv2.namedWindow(ORIGINAL_WINDOW, cv2.WINDOW_NORMAL)
@@ -139,7 +180,8 @@ def run(args: argparse.Namespace) -> int:
         windows_created = True
         message = ""
         message_until = 0.0
-        show_mask = False
+        show_masks = False
+        show_overlay = False
         last_frame_id = -1
 
         while True:
@@ -156,6 +198,7 @@ def run(args: argparse.Namespace) -> int:
                 result,
                 camera,
                 background,
+                mask_refiner,
                 message,
             )
             original_preview = _draw_status(frame.image, status)
@@ -167,11 +210,34 @@ def run(args: argparse.Namespace) -> int:
             cv2.imshow(ORIGINAL_WINDOW, original_preview)
             cv2.imshow(OUTPUT_WINDOW, output_preview)
 
-            if show_mask and result.mask is not None:
-                mask_preview = np.rint(result.mask * 255).astype(np.uint8)
-                cv2.imshow(MASK_WINDOW, mask_preview)
-            elif show_mask:
-                cv2.imshow(MASK_WINDOW, np.zeros(frame.image.shape[:2], dtype=np.uint8))
+            if show_masks:
+                cv2.imshow(
+                    RAW_MASK_WINDOW,
+                    _mask_preview(
+                        result.raw_mask,
+                        frame.image.shape[:2],
+                        "RAW CONFIDENCE",
+                    ),
+                )
+                cv2.imshow(
+                    REFINED_MASK_WINDOW,
+                    _mask_preview(
+                        result.mask,
+                        frame.image.shape[:2],
+                        "REFINED MASK",
+                    ),
+                )
+            if show_overlay:
+                cv2.imshow(
+                    OVERLAY_WINDOW,
+                    _draw_status(
+                        _mask_overlay(frame.image, result.mask),
+                        [
+                            "Refined mask overlay",
+                            f"Threshold {mask_refiner.low_threshold:.2f}",
+                        ],
+                    ),
+                )
 
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
@@ -195,12 +261,34 @@ def run(args: argparse.Namespace) -> int:
                 message = "Background recaptured; effect is OFF."
                 LOGGER.info("Recaptured background at %dx%d", frame.width, frame.height)
             elif key == ord("m"):
-                show_mask = not show_mask
-                if not show_mask:
-                    cv2.destroyWindow(MASK_WINDOW)
-                message = f"Segmentation mask {'shown' if show_mask else 'hidden'}."
+                show_masks = not show_masks
+                if not show_masks:
+                    cv2.destroyWindow(RAW_MASK_WINDOW)
+                    cv2.destroyWindow(REFINED_MASK_WINDOW)
+                message = (
+                    f"Raw and refined masks {'shown' if show_masks else 'hidden'}."
+                )
+            elif key == ord("o"):
+                show_overlay = not show_overlay
+                if not show_overlay:
+                    cv2.destroyWindow(OVERLAY_WINDOW)
+                message = f"Mask overlay {'shown' if show_overlay else 'hidden'}."
+            elif key == ord("["):
+                threshold = mask_refiner.adjust_threshold(-0.02)
+                message = f"Confidence threshold lowered to {threshold:.2f}."
+            elif key == ord("]"):
+                threshold = mask_refiner.adjust_threshold(0.02)
+                message = f"Confidence threshold raised to {threshold:.2f}."
 
-            if key in (ord("b"), ord("e"), ord("r"), ord("m")):
+            if key in (
+                ord("b"),
+                ord("e"),
+                ord("r"),
+                ord("m"),
+                ord("o"),
+                ord("["),
+                ord("]"),
+            ):
                 message_until = time.monotonic() + 2.5
 
             if not _window_is_open(ORIGINAL_WINDOW) or not _window_is_open(OUTPUT_WINDOW):
